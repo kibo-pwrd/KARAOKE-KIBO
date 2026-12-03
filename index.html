@@ -129,7 +129,10 @@
     <header class="sticky top-0 z-30 glass border-b border-white/10 px-4 py-2.5 flex justify-between items-center">
       <div class="flex items-center gap-2">
         <h2 id="mobile-role-badge" class="font-black text-sm text-amber-400">🎤</h2>
-        <span id="mobile-room-tag" class="text-xs bg-slate-800 text-amber-300 font-mono font-bold px-2 py-1 rounded-lg border border-slate-700">----</span>
+        <span id="mobile-room-tag" class="text-xs bg-slate-800 text-amber-300 font-mono font-bold px-2 py-1 rounded-lg border border-slate-700 flex items-center gap-1.5">
+          <span id="conn-dot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse" title="Conectando..."></span>
+          <span id="mobile-room-text">----</span>
+        </span>
       </div>
       <div class="flex items-center gap-2">
         <button onclick="openRepertoireModal()" class="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold rounded-xl border border-slate-700 transition">
@@ -317,6 +320,8 @@
           if (snap.val() === true) {
             skipToMainScreen();
           }
+        }, err => {
+          console.error("Error de permisos en Firebase:", err);
         });
       } catch (err) {
         alert("Error al iniciar sala: " + err.message);
@@ -338,7 +343,7 @@
 
     function startMobileMode() {
       document.getElementById('view-mobile').classList.remove('hidden');
-      document.getElementById('mobile-room-tag').innerText = roomId;
+      document.getElementById('mobile-room-text').innerText = roomId;
 
       const savedName = localStorage.getItem('karaoke_user_name');
       if (savedName) {
@@ -349,7 +354,7 @@
         document.getElementById('mobile-role-badge').innerText = "🎧 DJ";
         const djBox = document.getElementById('dj-controls-box');
         djBox.classList.remove('hidden');
-        roomRef.child('djConnected').set(true);
+        roomRef.child('djConnected').set(true).catch(() => {});
       } else {
         document.getElementById('mobile-role-badge').innerText = "🎤";
       }
@@ -388,6 +393,10 @@
     }
 
     function addSong(favTitle = null, favVideoId = null) {
+      if (!roomRef || !roomId) {
+        return alert("No hay sala conectada. Escanea el QR nuevamente.");
+      }
+
       const nameInput = document.getElementById('guest-name');
       const titleInput = document.getElementById('guest-song-title');
       const urlInput = document.getElementById('guest-song-url');
@@ -404,30 +413,35 @@
       const videoId = extractYouTubeId(rawUrl) || rawUrl;
       const cleanTitle = (rawTitle && rawTitle !== "Detectando canción...") ? rawTitle : `Pista ${videoId}`;
 
-      roomRef.once('value', snapshot => {
-        const data = snapshot.val() || {};
-        if (!data.currentSong) {
-          roomRef.child('currentSong').set({
-            singer: singer,
-            title: cleanTitle,
-            videoId: videoId,
-            stars: 0,
-            tomatoes: 0
-          });
-        } else {
-          roomRef.child('queue').push({
-            singer: singer,
-            title: cleanTitle,
-            videoId: videoId,
-            timestamp: Date.now()
-          });
-        }
-      });
-
-      if (!favVideoId) {
-        titleInput.value = '';
-        urlInput.value = '';
-      }
+      roomRef.once('value')
+        .then(snapshot => {
+          const data = snapshot.val() || {};
+          if (!data.currentSong) {
+            return roomRef.child('currentSong').set({
+              singer: singer,
+              title: cleanTitle,
+              videoId: videoId,
+              stars: 0,
+              tomatoes: 0
+            });
+          } else {
+            return roomRef.child('queue').push({
+              singer: singer,
+              title: cleanTitle,
+              videoId: videoId,
+              timestamp: Date.now()
+            });
+          }
+        })
+        .then(() => {
+          if (!favVideoId) {
+            titleInput.value = '';
+            urlInput.value = '';
+          }
+        })
+        .catch(err => {
+          alert(`Firebase rechazó el envío (${err.code || err.message}). Verifica las reglas de Realtime Database.`);
+        });
     }
 
     // ================= REPERTORIO PERSONAL =================
@@ -498,11 +512,6 @@
       renderModalRepertoire();
     }
 
-    function requestAndCloseModal(title, videoId) {
-      addSong(title, videoId);
-      closeRepertoireModal();
-    }
-
     function renderModalRepertoire() {
       const list = getStoredFavorites();
       const container = document.getElementById('modal-fav-list');
@@ -516,24 +525,41 @@
       list.forEach((item, index) => {
         const row = document.createElement('div');
         row.className = "flex items-center justify-between p-2.5 rounded-2xl bg-slate-900 border border-slate-800 text-xs gap-2";
-        row.innerHTML = `
-          <div class="truncate flex-1">
-            <p class="font-bold text-slate-200 truncate">${item.title}</p>
-          </div>
-          <div class="flex items-center gap-2 flex-shrink-0">
-            <button onclick="requestAndCloseModal('${item.title.replace(/'/g, "\\'")}', '${item.videoId}')" class="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-400 font-bold rounded-xl border border-amber-500/30 text-xs transition active:scale-95">
-              ➕ Pedir
-            </button>
-            <button onclick="removeFavoriteFromModal(${index})" class="px-2 py-1 text-slate-500 hover:text-red-400 text-sm transition">
-              ✕
-            </button>
-          </div>
-        `;
+
+        const titleWrap = document.createElement('div');
+        titleWrap.className = "truncate flex-1";
+        const titleP = document.createElement('p');
+        titleP.className = "font-bold text-slate-200 truncate";
+        titleP.innerText = item.title;
+        titleWrap.appendChild(titleP);
+
+        const actionsWrap = document.createElement('div');
+        actionsWrap.className = "flex items-center gap-2 flex-shrink-0";
+
+        const askBtn = document.createElement('button');
+        askBtn.className = "px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-400 font-bold rounded-xl border border-amber-500/30 text-xs transition active:scale-95";
+        askBtn.innerText = "➕ Pedir";
+        askBtn.onclick = () => {
+          addSong(item.title, item.videoId);
+          closeRepertoireModal();
+        };
+
+        const delBtn = document.createElement('button');
+        delBtn.className = "px-2 py-1 text-slate-500 hover:text-red-400 text-sm transition";
+        delBtn.innerText = "✕";
+        delBtn.onclick = () => removeFavoriteFromModal(index);
+
+        actionsWrap.appendChild(askBtn);
+        actionsWrap.appendChild(delBtn);
+
+        row.appendChild(titleWrap);
+        row.appendChild(actionsWrap);
         container.appendChild(row);
       });
     }
 
     function sendReaction(type) {
+      if (!roomRef) return;
       const field = type === 'star' ? 'stars' : 'tomatoes';
       roomRef.child(`currentSong/${field}`).transaction(curr => (curr || 0) + 1);
       
@@ -544,6 +570,7 @@
     }
 
     function skipCurrentSong() {
+      if (!roomRef) return;
       if (confirm("¿Saltar la canción actual en el proyector?")) {
         roomRef.child('commands').push({
           action: 'skip',
@@ -553,7 +580,14 @@
     }
 
     function listenToRoomForMobile() {
+      const connDot = document.getElementById('conn-dot');
+
       roomRef.on('value', snapshot => {
+        if (connDot) {
+          connDot.className = "w-2 h-2 rounded-full bg-emerald-400";
+          connDot.title = "Conectado";
+        }
+
         const data = snapshot.val() || {};
         const container = document.getElementById('queue-list');
         container.innerHTML = '';
@@ -604,6 +638,11 @@
             }
             container.appendChild(el);
           });
+        }
+      }, err => {
+        if (connDot) {
+          connDot.className = "w-2 h-2 rounded-full bg-red-500";
+          connDot.title = "Sin permisos en Firebase";
         }
       });
     }
