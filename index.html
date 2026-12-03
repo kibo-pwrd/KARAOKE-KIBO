@@ -270,6 +270,23 @@
       return `${base}${separator}room=${encodeURIComponent(rId)}&role=${encodeURIComponent(role)}`;
     }
 
+    // Limpiar salas con más de 12 horas de creadas
+    function cleanExpiredRooms() {
+      const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+      const cutoff = Date.now() - TWELVE_HOURS_MS;
+
+      db.ref('rooms')
+        .orderByChild('createdAt')
+        .endAt(cutoff)
+        .once('value')
+        .then(snapshot => {
+          snapshot.forEach(childSnap => {
+            childSnap.ref.remove();
+          });
+        })
+        .catch(() => {});
+    }
+
     window.addEventListener('DOMContentLoaded', () => {
       const params = new URLSearchParams(window.location.search);
       const urlRoom = params.get('room');
@@ -287,6 +304,8 @@
         } else {
           startMobileMode();
         }
+      } else {
+        cleanExpiredRooms();
       }
     });
 
@@ -297,6 +316,7 @@
         
         roomId = code;
         roomRef = db.ref(`rooms/${roomId}`);
+        roomRef.child('createdAt').set(firebase.database.ServerValue.TIMESTAMP);
 
         const djUrl = buildUrl(roomId, 'dj');
 
